@@ -18,6 +18,7 @@ export const LIMITS = {
   bulkActions: [60, 5 * 60], // approve / return / invoice actions, per person
   emails: [20, 60 * 60], // invoice emails, per admin
   siteLookups: [40, 10 * 60], // design site address lookups (LINZ), per person
+  enquiry: [5, 60 * 60], // website enquiry form, per connection
 } as const satisfies Record<string, readonly [number, number]>;
 
 export type LimitName = keyof typeof LIMITS;

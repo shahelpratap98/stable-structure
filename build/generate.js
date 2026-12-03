@@ -65,7 +65,7 @@ const CONTENT_DATE = '2026-11-24';
 const CONTENT_DISPLAY = 'Updated 24 November 2026';
 /* Cache-buster for styles.css / main.js. Kept separate from SPRINT_DATE so a
    styling tweak does not also rewrite every page's sitemap <lastmod>. */
-const ASSET_VERSION = '2026-11-24.3';
+const ASSET_VERSION = '2026-12-03.1';
 
 /* ---------- Icons (24x24) ---------- */
 const I = {

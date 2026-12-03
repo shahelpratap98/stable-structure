@@ -284,17 +284,57 @@
     var sent = /[?&]enquiry=(sent|error)/.exec(location.search);
     if (sent) show(sent[1] === 'sent', sent[1] === 'sent' ? 'Thanks, your enquiry has been sent. We usually reply within one business day.' : 'Sorry, your enquiry could not be sent.' + FALLBACK);
 
+    // Spam check: a signed form token fetched when the page loads (bots that
+    // post straight to /api/enquiry never get one), plus Cloudflare Turnstile
+    // when the server has it switched on. See lib/enquiry-guard.ts.
+    var guard = { token: '', at: 0, widget: null };
+    var fetchToken = function () {
+      return fetch('/api/enquiry/token', { cache: 'no-store' })
+        .then(function (res) { return res.json(); })
+        .then(function (body) {
+          guard.token = body.token || '';
+          guard.at = Date.now();
+          if (body.turnstile && guard.widget === null) loadTurnstile(body.turnstile);
+        })
+        .catch(function () {});
+    };
+    var loadTurnstile = function (siteKey) {
+      guard.widget = false;
+      var box = document.createElement('div');
+      box.className = 'cf-check';
+      if (btn) form.insertBefore(box, btn); else form.appendChild(box);
+      window.ssTurnstileReady = function () {
+        guard.widget = window.turnstile.render(box, { sitekey: siteKey, appearance: 'interaction-only', size: 'flexible' });
+      };
+      var s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=ssTurnstileReady';
+      s.async = true;
+      document.head.appendChild(s);
+    };
+    var tokenReady = fetchToken();
+    // People take longer than 3 seconds to fill in the form; the server drops
+    // anything faster. Only matters if the token had to be fetched again.
+    var readyToSend = function () {
+      var stale = !guard.token || Date.now() - guard.at > 20 * 3600 * 1000;
+      return (stale ? fetchToken() : tokenReady).then(function () {
+        var wait = 3500 - (Date.now() - guard.at);
+        return wait > 0 ? new Promise(function (done) { setTimeout(done, wait); }) : null;
+      });
+    };
+
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       if (!form.checkValidity()) { form.reportValidity(); return; }
-      var data = {};
-      Array.prototype.forEach.call(form.elements, function (el) { if (el.name) data[el.name] = el.value; });
       if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
       show(true, '');
-      fetch(form.getAttribute('action'), {
+      readyToSend().then(function () {
+        var data = { ft: guard.token };
+        Array.prototype.forEach.call(form.elements, function (el) { if (el.name) data[el.name] = el.value; });
+        return fetch(form.getAttribute('action'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
+          body: JSON.stringify(data)
+        });
       }).then(function (res) {
         return res.json().catch(function () { return {}; }).then(function (body) {
           if (!res.ok || !body.ok) throw new Error(body.error || 'Sorry, your enquiry could not be sent.');
@@ -306,6 +346,8 @@
       }).catch(function (err) {
         show(false, (err && err.message && err.message !== 'Failed to fetch' ? err.message : 'Sorry, your enquiry could not be sent.') + FALLBACK);
         if (btn) { btn.disabled = false; btn.innerHTML = btnHtml; }
+        // A Turnstile pass works once; get a fresh one for the next try.
+        if (guard.widget && window.turnstile) window.turnstile.reset(guard.widget);
       });
     });
   }

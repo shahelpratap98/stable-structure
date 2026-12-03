@@ -25,14 +25,17 @@ const PAGES = ["services", "guides", "granny-flats", "sectors", "projects", "abo
 // scripts are allowed by hash: build/generate.js writes the hashes of the ones
 // it emits, so a change to either script updates the policy on the next build.
 const inlineScriptHashes: string[] = JSON.parse(readFileSync(join(__dirname, "build", "csp-inline-hashes.json"), "utf8"));
+// Cloudflare Turnstile on the enquiry form, only once its keys are set in Vercel
+// (app/api/enquiry). Changing the keys needs a redeploy for this to follow.
+const turnstile = process.env.TURNSTILE_SITE_KEY && process.env.TURNSTILE_SECRET_KEY ? " https://challenges.cloudflare.com" : "";
 const siteCsp = [
   "default-src 'self'",
-  `script-src 'self' ${inlineScriptHashes.map((h) => `'${h}'`).join(" ")}`,
+  `script-src 'self' ${inlineScriptHashes.map((h) => `'${h}'`).join(" ")}${turnstile}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
-  "frame-src https://www.facebook.com https://maps.google.com https://www.google.com",
+  `frame-src https://www.facebook.com https://maps.google.com https://www.google.com${turnstile}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
