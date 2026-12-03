@@ -280,10 +280,6 @@
       status.className = 'form-status' + (text ? (ok ? ' ok' : ' err') : '');
       status.textContent = text;
     };
-    // Back from a no-JavaScript submission
-    var sent = /[?&]enquiry=(sent|error)/.exec(location.search);
-    if (sent) show(sent[1] === 'sent', sent[1] === 'sent' ? 'Thanks, your enquiry has been sent. We usually reply within one business day.' : 'Sorry, your enquiry could not be sent.' + FALLBACK);
-
     // Spam check: a signed form token fetched when the page loads (bots that
     // post straight to /api/enquiry never get one), plus Cloudflare Turnstile
     // when the server has it switched on. See lib/enquiry-guard.ts.

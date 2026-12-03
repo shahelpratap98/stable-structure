@@ -2,14 +2,16 @@ import { NextResponse, type NextRequest } from "next/server";
 import { sendEmail } from "@/lib/email";
 import { ipFrom } from "@/lib/rate-limit-memory";
 import { rateLimit } from "@/lib/rate-limit";
-import { checkToken, enquirySecret, scoreEnquiry, SPAM_DROP, SPAM_FLAG } from "@/lib/enquiry-guard";
+import { checkToken, enquirySecret, makeToken, scoreEnquiry, SPAM_DROP, SPAM_FLAG } from "@/lib/enquiry-guard";
+import { confirmPage, resultPage } from "./pages";
 
 // The website's "Make an enquiry" form (contact page) posts here. The enquiry
 // is emailed to the office through Resend, with Reply-To set to the visitor so
 // a reply in Outlook goes straight back to them.
 //
 // main.js submits with fetch and gets JSON back. Without JavaScript the form
-// still posts here as a normal form and is redirected back to the contact page.
+// still posts here as a normal form, and the visitor gets a plain page back
+// (pages.ts): first a "check your enquiry" step, then the result.
 //
 // Spam: a hidden honeypot field, a per-connection limit shared across servers,
 // a signed form token the page fetches on load, a content score, and (only
@@ -47,12 +49,17 @@ async function readFields(request: NextRequest): Promise<{ fields: Fields; json:
   };
 }
 
-function reply(json: boolean, request: NextRequest, status: number, error?: string) {
+const HTML_HEADERS = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
+
+// JavaScript submissions get JSON; a browser without JavaScript gets a page.
+function reply(json: boolean, status: number, error?: string) {
   if (json) return NextResponse.json(error ? { ok: false, error } : { ok: true }, { status, headers: { "Cache-Control": "no-store" } });
-  const back = new URL("/contact", request.url);
-  back.searchParams.set("enquiry", error ? "error" : "sent");
-  back.hash = "enquiryForm";
-  return NextResponse.redirect(back, 303);
+  return new NextResponse(resultPage(!error, error), { status, headers: HTML_HEADERS });
+}
+
+function confirm(f: Fields, token: string, note?: string) {
+  const { name, phone, email, role, service, message } = f;
+  return new NextResponse(confirmPage({ name, phone, email, role, service, message }, token, note), { status: 200, headers: HTML_HEADERS });
 }
 
 export async function POST(request: NextRequest) {
@@ -62,38 +69,44 @@ export async function POST(request: NextRequest) {
 
   // A few genuine enquiries an hour per connection is plenty.
   if (!(await rateLimit("enquiry", ip)).ok) {
-    return reply(json, request, 429, "Too many enquiries from this connection.");
+    return reply(json, 429, "Too many enquiries from this connection.");
   }
 
   // Bots fill the hidden field. Pretend it worked so they don't adapt.
-  if (f.website) return reply(json, request, 200);
+  if (f.website) return reply(json, 200);
 
-  if (!f.name || !f.phone || !f.email) return reply(json, request, 400, "Please fill in your name, phone and email.");
-  if (!EMAIL_RE.test(f.email)) return reply(json, request, 400, "Please check your email address.");
+  if (!f.name || !f.phone || !f.email) return reply(json, 400, "Please fill in your name, phone and email.");
+  if (!EMAIL_RE.test(f.email)) return reply(json, 400, "Please check your email address.");
   for (const [k, max] of Object.entries(LIMITS)) {
-    if (f[k as keyof typeof LIMITS].length > max) return reply(json, request, 400, "That enquiry is too long. Please shorten it.");
+    if (f[k as keyof typeof LIMITS].length > max) return reply(json, 400, "That enquiry is too long. Please shorten it.");
   }
 
   // Form token: bots that post here directly never loaded the page.
-  const token = checkToken(enquirySecret(), f.ft);
+  const secret = enquirySecret();
+  const token = checkToken(secret, f.ft);
+  if (!token.ok && !json && token.reason !== "invalid") {
+    // A browser without JavaScript couldn't fetch a token, so it gets a
+    // "check your enquiry" page that carries one, and sends from there. Bots
+    // posting here directly don't press the button on it.
+    if (token.reason === "too-fast") return confirm(f, f.ft, "Please press Send enquiry again.");
+    return confirm(f, makeToken(secret));
+  }
   if (!token.ok) {
-    if (token.reason === "missing" && !json) {
-      // A browser without JavaScript: very rare, so ask them to call or email.
-      return reply(json, request, 400, "Please call or email us instead.");
-    }
-    if (token.reason === "expired") return reply(json, request, 400, "This page has been open a long time. Please refresh it and send again.");
+    if (token.reason === "expired") return reply(json, 400, "This page has been open a long time. Please refresh it and send again.");
     console.info("[enquiry] blocked:", token.reason);
-    return reply(json, request, 200); // pretend it worked so bots don't adapt
+    return reply(json, 200); // pretend it worked so bots don't adapt
   }
 
-  if (process.env.TURNSTILE_SECRET_KEY && !(await turnstileOk(f.turnstile, ip))) {
-    return reply(json, request, 400, "Please complete the security check and send again.");
+  // Turnstile needs JavaScript, so it only applies to JavaScript submissions;
+  // the no-JavaScript route is covered by the step above.
+  if (json && process.env.TURNSTILE_SECRET_KEY && !(await turnstileOk(f.turnstile, ip))) {
+    return reply(json, 400, "Please complete the security check and send again.");
   }
 
   const spam = scoreEnquiry(f);
   if (spam.score >= SPAM_DROP) {
     console.info(`[enquiry] dropped as spam (score ${spam.score}): ${spam.reasons.join(", ")}`);
-    return reply(json, request, 200);
+    return reply(json, 200);
   }
   const flagged = spam.score >= SPAM_FLAG;
 
@@ -117,9 +130,9 @@ export async function POST(request: NextRequest) {
 
   if (!sent.ok) {
     console.error("[enquiry] not sent:", sent.error);
-    return reply(json, request, 502, "Sorry, your enquiry couldn't be sent just now.");
+    return reply(json, 502, "Sorry, your enquiry couldn't be sent just now.");
   }
-  return reply(json, request, 200);
+  return reply(json, 200);
 }
 
 // Cloudflare Turnstile, only used when its keys are set. If Cloudflare can't be
